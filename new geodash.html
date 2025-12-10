@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoDash Ultimate: Audio & Shop Update</title>
+    <style>
+        body {
+            margin: 0; background: #050505; overflow: hidden;
+            display: flex; justify-content: center; align-items: center; height: 100vh;
+            font-family: 'Segoe UI', sans-serif; color: white; user-select: none;
+        }
+        canvas {
+            border: 3px solid #fff;
+            box-shadow: 0 0 40px rgba(0, 255, 255, 0.2);
+            background: #000;
+        }
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; z-index: 10;
+        }
+        button {
+            padding: 15px 40px; font-size: 24px; cursor: pointer;
+            background: #f1c40f; border: none; font-weight: bold;
+            box-shadow: 0 4px 0 #c0392b; transition: transform 0.1s;
+        }
+        button:active { transform: translateY(4px); box-shadow: none; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 style="font-size: 60px; color: #f1c40f; text-shadow: 4px 4px #000;">GEODASH ULTIMATE</h1>
+    <p>Music Enabled | High Difficulty | Shop System</p>
+    <button onclick="initAudioAndStart()">CLICK TO START</button>
+</div>
+
+<canvas id="canvas" width="800" height="450"></canvas>
+
+<script>
+/** 
+ * GEODASH ULTIMATE ENGINE
+ * Audio API, Persistence, Particle Effects, and Physics
+ */
+
+const cvs = document.getElementById('canvas');
+const ctx = cvs.getContext('2d');
+const overlay = document.getElementById('overlay');
+
+// --- SAVE SYSTEM ---
+const DEFAULT_SAVE = {
+    coins: 0,
+    unlockedLevels: 1,
+    skins: [true, false, false, false, false], // 5 skins
+    currentSkin: 0,
+    achievements: []
+};
+
+let saveData = JSON.parse(localStorage.getItem('geoSave')) || DEFAULT_SAVE;
+
+function saveGame() {
+    localStorage.setItem('geoSave', JSON.stringify(saveData));
+}
+
+// --- AUDIO ENGINE (Web Audio API) ---
+let audioCtx;
+let isMuted = false;
+let currentBPM = 130;
+let noteTime = 0;
+let noteIndex = 0;
+let isPlayingMusic = false;
+
+const BASS_LINES = [
+    [65.41, 65.41, 77.78, 65.41], // C2, C2, Eb2, C2
+    [58.27, 58.27, 65.41, 77.78], // Bb1
+    [43.65, 43.65, 43.65, 51.91], // F1
+    [48.99, 48.99, 55.00, 61.74]  // G1
+];
+
+function initAudioAndStart() {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    overlay.style.display = 'none';
+    currentState = STATE.MENU;
+    musicLoop();
+}
+
+function playTone(freq, type, dur, vol, detune=0) {
+    if (!audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    if(detune) osc.detune.value = detune;
+
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + dur);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + dur);
+}
+
+function musicLoop() {
+    // Simple scheduler
+    if (audioCtx && currentState === STATE.PLAYING) {
+        let currentTime = audioCtx.currentTime;
+        let beatLen = 60 / currentBPM; // Seconds per beat
+        
+        // Schedule slightly ahead
+        if (currentTime >= noteTime) {
+            // Bass
+            let beat = noteIndex % 4;
+            let bar = Math.floor(noteIndex / 4) % 4;
+            let freq = BASS_LINES[bar][beat];
+            
+            // Intensity based on level index (1-10)
+            let intensity = Math.min(10, currentLevelIdx) / 10;
+            
+            // Kick Drum
+            if (beat === 0 || beat === 2) playTone(150, 'sine', 0.1, 0.8 * intensity);
+            
+            // Bass Synth
+            let wave = intensity > 0.6 ? 'sawtooth' : 'square';
+            playTone(freq, wave, 0.2, 0.1 + (intensity*0.1));
+            
+            // High Hat
+            if (intensity > 0.3) {
+                 playTone(1000 + Math.random()*5000, 'triangle', 0.05, 0.05);
+            }
+
+            // Lead Melody (Procedural)
+            if (Math.random() < 0.3 + (intensity*0.4)) {
+                let note = freq * (Math.random() > 0.5 ? 2 : 4);
+                playTone(note, 'square', 0.1, 0.05, Math.random()*10);
+            }
+
+            noteTime += beatLen / 4; // 16th notes
+            noteIndex++;
+        }
+    } else {
+        noteTime = audioCtx ? audioCtx.currentTime : 0;
+    }
+    requestAnimationFrame(musicLoop);
+}
+
+// --- GAME CONSTANTS ---
+const FLOOR_Y = 380;
+const GRAVITY = 0.65;
+const JUMP_FORCE = -10.5;
+const BLOCK_SIZE = 40;
+
+const STATE = { MENU: 0, PLAYING: 1, SHOP: 2, WIN: 3 };
+let currentState = STATE.MENU;
+let currentLevelIdx = 1;
+
+// --- ASSETS & OBJECTS ---
+const SKINS = [
+    { name: "Classic", draw: (x,y,s,c) => { ctx.fillStyle=c; ctx.fillRect(x,y,s,s); ctx.strokeStyle='#000'; ctx.strokeRect(x,y,s,s); ctx.fillStyle='#000'; ctx.fillRect(x+s*0.2,y+s*0.2,s*0.2,s*0.2); ctx.fillRect(x+s*0.6,y+s*0.2,s*0.2,s*0.2); ctx.fillRect(x+s*0.2,y+s*0.6,s*0.6,s*0.1); } },
+    { name: "Creeper", draw: (x,y,s,c) => { ctx.fillStyle='#2ecc71'; ctx.fillRect(x,y,s,s); ctx.fillStyle='#000'; ctx.fillRect(x+5,y+8,8,8); ctx.fillRect(x+27,y+8,8,8); ctx.fillRect(x+15,y+20,10,12); ctx.fillRect(x+10,y+25,5,12); ctx.fillRect(x+25,y+25,5,12); } },
+    { name: "Iron", draw: (x,y,s,c) => { ctx.fillStyle='#e74c3c'; ctx.fillRect(x,y,s,s); ctx.fillStyle='#f1c40f'; ctx.fillRect(x+5,y+5,30,30); ctx.fillStyle='#fff'; ctx.fillRect(x+8,y+10,8,4); ctx.fillRect(x+24,y+10,8,4); } },
+    { name: "Neon", draw: (x,y,s,c) => { ctx.fillStyle='#000'; ctx.fillRect(x,y,s,s); ctx.strokeStyle='#0ff'; ctx.lineWidth=3; ctx.strokeRect(x,y,s,s); ctx.fillStyle='#0ff'; ctx.beginPath(); ctx.arc(x+s/2, y+s/2, 5, 0, 7); ctx.fill(); } },
+    { name: "Gold", draw: (x,y,s,c) => { let g = ctx.createLinearGradient(x,y,x+s,y+s); g.addColorStop(0,'#f1c40f'); g.addColorStop(1,'#b7950b'); ctx.fillStyle=g; ctx.fillRect(x,y,s,s); ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.strokeRect(x,y,s,s); } }
+];
+
+const SKIN_PRICES = [0, 3, 5, 10, 15]; // Coin cost
+
+// The Player
+const p = { x: 150, y: 0, w: 30, h: 30, dy: 0, rot: 0, grounded: false, dead: false };
+
+// --- LEVEL GENERATION (All Above Ground) ---
+// 1=Spike, 2=Block, 3=Coin
+let levelObjects = [];
+let levelLength = 0;
+let cameraX = 0;
+let speed = 0;
+
+function generateLevel(lvl) {
+    levelObjects = [];
+    speed = 6 + (lvl * 0.6); // Gets faster
+    currentBPM = 120 + (lvl * 8); // Music speeds up
+    
+    let x = 600; // Start offset
+    const ground = FLOOR_Y;
+
+    // Helper to place on ground
+    const addSpike = (offset) => levelObjects.push({t:1, x:x+offset, y:ground, w:30, h:30});
+    const addBlock = (offset, hLvl=0) => levelObjects.push({t:2, x:x+offset, y:ground-(hLvl*40), w:40, h:40});
+    const addCoin = (offset, hLvl=1) => levelObjects.push({t:3, x:x+offset, y:ground-(hLvl*40)-20, w:20, h:20, taken:false});
+
+    // Procedural "Harder" Generation
+    let len = 30 + (lvl * 5); // More obstacles per level
+    
+    for(let i=0; i<len; i++) {
+        let gap = 250 + Math.random() * 50; 
+        if(lvl > 5) gap -= 40; // Tighter jumps later
+
+        x += gap;
+        
+        let r = Math.random();
+        
+        // Coins (Rare)
+        if(Math.random() < 0.1) addCoin(50, 2);
+
+        // Pattern logic based on difficulty
+        if (r < 0.3) {
+            // Single Spike
+            addSpike(0);
+        } else if (r < 0.5) {
+            // Double Spike (Harder levels)
+            addSpike(0);
+            if(lvl > 2) addSpike(30);
+        } else if (r < 0.6 && lvl > 4) {
+            // TRIPLE SPIKE (The killer)
+            addSpike(0); addSpike(30); addSpike(60);
+        } else if (r < 0.8) {
+            // Block jump
+            addBlock(0);
+            if(lvl > 3 && Math.random()>0.5) addSpike(20); // Spike on block
+        } else {
+            // Stairs
+            addBlock(0); addBlock(40, 1); addBlock(80, 2);
+            if(lvl > 6) addSpike(140); // Blind spike after stairs
+        }
+    }
+    levelLength = x + 800;
+}
+
+// --- GAME LOOP ---
+let lastTime = 0;
+function loop(timestamp) {
+    const dt = timestamp - lastTime;
+    lastTime = timestamp;
+
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+function update() {
+    if (currentState === STATE.PLAYING) {
+        if (p.dead) return;
+
+        // Physics
+        p.dy += GRAVITY;
+        p.y += p.dy;
+        p.rot += 0.15;
+
+        // Floor Collision
+        if (p.y + p.h > FLOOR_Y) {
+            p.y = FLOOR_Y - p.h;
+            p.dy = 0;
+            p.grounded = true;
+            p.rot = Math.round(p.rot / 1.57) * 1.57; // Snap rotation
+        } else {
+            p.grounded = false;
+        }
+
+        cameraX += speed;
+
+        // Object Logic
+        let playerRect = {x: p.x+6, y: p.y+6, w: p.w-12, h: p.h-12}; // Forgiving hitbox
+
+        for (let o of levelObjects) {
+            let ox = o.x - cameraX;
+            if (ox < -100 || ox > 900) continue;
+
+            let oy = (o.t === 1) ? o.y - 30 : (o.t === 3 ? o.y : o.y - 40); // Visual Y adjustment
+            let ow = o.w;
+            let oh = o.t === 1 ? 25 : o.h; // Spike slightly lower hitbox
+
+            // Collision
+            if (rectIntersect(playerRect.x, playerRect.y, playerRect.w, playerRect.h, ox, oy, ow, oh)) {
+                if (o.t === 1) crash(); // Spike
+                else if (o.t === 2) { // Block
+                    // Resolve Block Collision
+                    let py_center = p.y + p.h/2;
+                    let by_center = oy + oh/2;
+                    
+                    if (py_center < by_center - 15) { // Land on top
+                        p.y = oy - p.h;
+                        p.dy = 0;
+                        p.grounded = true;
+                        p.rot = Math.round(p.rot / 1.57) * 1.57; 
+                    } else { // Hit side
+                        crash();
+                    }
+                } else if (o.t === 3 && !o.taken) { // Coin
+                    o.taken = true;
+                    saveData.coins++;
+                    playTone(600, 'sine', 0.1, 0.5); // Ding
+                    playTone(900, 'sine', 0.1, 0.5, 0.1); 
+                    saveGame();
+                    triggerAchievement("Rich", 5, saveData.coins);
+                }
+            }
+        }
+
+        // Win Condition
+        if (cameraX > levelLength) {
+            currentState = STATE.WIN;
+            playTone(400, 'sine', 0.1, 0.5);
+            playTone(600, 'sine', 0.2, 0.5, 0.1);
+            if(currentLevelIdx === saveData.unlockedLevels && saveData.unlockedLevels < 10) {
+                saveData.unlockedLevels++;
+                saveGame();
+            }
+            if(currentLevelIdx === 10) triggerAchievement("Master", 1, 1);
+        }
+    }
+}
+
+function crash() {
+    p.dead = true;
+    playTone(100, 'sawtooth', 0.3, 0.5); // Crash sound
+    triggerAchievement("First Blood", 1, 1);
+    setTimeout(() => {
+        resetLevel();
+    }, 800);
+}
+
+function resetLevel() {
+    p.y = FLOOR_Y - 30;
+    p.dy = 0;
+    p.dead = false;
+    p.rot = 0;
+    cameraX = 0;
+    // Reset coins visuals (but user keeps money)
+    levelObjects.forEach(o => { if(o.t===3) o.taken = false; });
+}
+
+function rectIntersect(x1, y1, w1, h1, x2, y2, w2, h2) {
+    return x2 < x1 + w1 && x2 + w2 > x1 && y2 < y1 + h1 && y2 + h2 > y1;
+}
+
+// --- RENDERING ---
+function draw() {
+    // Dynamic BG
+    let hue = (currentLevelIdx * 25) % 360;
+    ctx.fillStyle = currentState === STATE.PLAYING ? `hsl(${hue}, 40%, 15%)` : '#111';
+    ctx.fillRect(0, 0, cvs.width, cvs.height);
+
+    if (currentState === STATE.MENU) drawMenu();
+    else if (currentState === STATE.SHOP) drawShop();
+    else {
+        drawWorld(hue);
+        if(currentState === STATE.WIN) {
+            ctx.fillStyle = 'rgba(0,0,0,0.7)';
+            ctx.fillRect(0,0,800,450);
+            ctx.fillStyle = '#fff';
+            ctx.textAlign='center';
+            ctx.font='50px Arial';
+            ctx.fillText("LEVEL COMPLETE!", 400, 200);
+            ctx.font='20px Arial';
+            ctx.fillText("Click to Continue", 400, 250);
+        }
+    }
+    
+    drawAchievements();
+}
+
+function drawWorld(hue) {
+    // Floor
+    ctx.fillStyle = `hsl(${hue}, 50%, 30%)`;
+    ctx.fillRect(0, FLOOR_Y, 800, 450-FLOOR_Y);
+    ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.moveTo(0,FLOOR_Y); ctx.lineTo(800,FLOOR_Y); ctx.stroke();
+
+    // Objects
+    for (let o of levelObjects) {
+        let x = o.x - cameraX;
+        if (x < -50 || x > 850) continue;
+
+        if (o.t === 1) { // Spike
+            ctx.fillStyle = '#000';
+            ctx.beginPath(); ctx.moveTo(x, o.y); ctx.lineTo(x+15, o.y-30); ctx.lineTo(x+30, o.y); ctx.fill();
+            ctx.strokeStyle='#fff'; ctx.stroke();
+        } else if (o.t === 2) { // Block
+            ctx.fillStyle = '#000'; ctx.fillRect(x, o.y-40, 40, 40);
+            ctx.strokeStyle = `hsl(${hue}, 80%, 50%)`; ctx.lineWidth=2; ctx.strokeRect(x, o.y-40, 40, 40);
+        } else if (o.t === 3 && !o.taken) { // Coin
+            ctx.fillStyle = '#f1c40f';
+            ctx.beginPath(); ctx.arc(x+10, o.y-10, 12, 0, 7); ctx.fill();
+            ctx.strokeStyle='#fff'; ctx.stroke();
+            ctx.fillStyle='#000'; ctx.font='10px Arial'; ctx.fillText('★', x+7, o.y-6);
+        }
+    }
+
+    // Player
+    if (!p.dead) {
+        ctx.save();
+        ctx.translate(p.x + 15, p.y + 15);
+        ctx.rotate(p.rot);
+        ctx.translate(-15, -15);
+        SKINS[saveData.currentSkin].draw(0,0,30, `hsl(${hue+180}, 70%, 50%)`);
+        ctx.restore();
+    }
+    
+    // UI
+    ctx.fillStyle='#fff'; ctx.font='20px Arial'; ctx.textAlign='left';
+    ctx.fillText(`Progress: ${Math.floor((cameraX/levelLength)*100)}%`, 20, 30);
+}
+
+function drawMenu() {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f1c40f'; ctx.font = '50px Arial'; ctx.fillText("GEODASH ULTIMATE", 400, 80);
+    
+    // Level Grid
+    for(let i=1; i<=10; i++) {
+        let x = 130 + ((i-1)%5)*110;
+        let y = 150 + Math.floor((i-1)/5)*100;
+        let locked = i > saveData.unlockedLevels;
+        
+        ctx.fillStyle = locked ? '#333' : (i===10 ? '#c0392b' : '#2980b9');
+        ctx.fillRect(x, y, 80, 80);
+        ctx.strokeStyle = '#fff'; ctx.strokeRect(x, y, 80, 80);
+        ctx.fillStyle = '#fff'; ctx.font = '30px Arial';
+        ctx.fillText(i, x+40, y+50);
+        if(locked) { ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(x,y,80,80); ctx.fillStyle='#fff'; ctx.fillText("🔒", x+40, y+50); }
+    }
+
+    // Buttons
+    drawBtn(300, 380, 200, 50, "SHOP / SKINS");
+    ctx.fillStyle = '#f1c40f'; ctx.fillText(`Coins: ${saveData.coins}`, 400, 360);
+}
+
+function drawShop() {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.font = '40px Arial'; ctx.fillText("SKIN SHOP", 400, 60);
+    ctx.font = '20px Arial'; ctx.fillText(`Your Coins: ${saveData.coins}`, 400, 100);
+
+    for(let i=0; i<SKINS.length; i++) {
+        let x = 100 + i * 130;
+        let y = 200;
+        let owned = saveData.skins[i];
+        let price = SKIN_PRICES[i];
+        let active = saveData.currentSkin === i;
+
+        ctx.strokeStyle = active ? '#0f0' : '#fff';
+        ctx.lineWidth = active ? 4 : 2;
+        ctx.strokeRect(x, y, 100, 100);
+        
+        // Draw Skin Preview
+        ctx.save(); ctx.translate(x+35, y+35);
+        SKINS[i].draw(0,0,30, '#3498db');
+        ctx.restore();
+
+        ctx.fillStyle = '#fff'; ctx.font='16px Arial';
+        if (active) ctx.fillText("EQUIPPED", x+50, y+130);
+        else if (owned) ctx.fillText("OWNED", x+50, y+130);
+        else ctx.fillText(`Cost: ${price}`, x+50, y+130);
+    }
+
+    drawBtn(300, 380, 200, 50, "BACK TO MENU");
+}
+
+function drawBtn(x, y, w, h, txt) {
+    ctx.fillStyle = '#333'; ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth=2; ctx.strokeRect(x,y,w,h);
+    ctx.fillStyle = '#fff'; ctx.font='20px Arial'; ctx.fillText(txt, x+w/2, y+h/2+7);
+}
+
+// --- ACHIEVEMENTS UI ---
+let activeAchie = null;
+let achieTimer = 0;
+
+function triggerAchievement(name, target, current) {
+    if (current === target && !saveData.achievements.includes(name)) {
+        saveData.achievements.push(name);
+        saveGame();
+        activeAchie = name;
+        achieTimer = 180; // 3 seconds
+        playTone(800, 'square', 0.1, 0.5);
+        setTimeout(()=>playTone(1200, 'square', 0.2, 0.5), 100);
+    }
+}
+
+function drawAchievements() {
+    if (achieTimer > 0) {
+        achieTimer--;
+        ctx.fillStyle = '#2ecc71';
+        ctx.fillRect(200, 10, 400, 50);
+        ctx.fillStyle = '#fff'; ctx.textAlign='center'; ctx.font='20px Arial';
+        ctx.fillText(`ACHIEVEMENT UNLOCKED: ${activeAchie}`, 400, 42);
+    }
+}
+
+// --- CONTROLS ---
+window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+        if (currentState === STATE.PLAYING && p.grounded) {
+            p.dy = JUMP_FORCE;
+            p.grounded = false;
+        }
+    }
+    if (e.code === 'Escape') currentState = STATE.MENU;
+});
+
+cvs.addEventListener('mousedown', (e) => {
+    let rect = cvs.getBoundingClientRect();
+    let x = e.clientX - rect.left;
+    let y = e.clientY - rect.top;
+
+    if (currentState === STATE.MENU) {
+        // Level Select
+        for(let i=1; i<=10; i++) {
+            let bx = 130 + ((i-1)%5)*110;
+            let by = 150 + Math.floor((i-1)/5)*100;
+            if (x>bx && x<bx+80 && y>by && y<by+80) {
+                if (i <= saveData.unlockedLevels) {
+                    currentLevelIdx = i;
+                    resetLevel();
+                    generateLevel(i);
+                    currentState = STATE.PLAYING;
+                }
+            }
+        }
+        // Shop Button
+        if (x>300 && x<500 && y>380 && y<430) currentState = STATE.SHOP;
+    } else if (currentState === STATE.SHOP) {
+        // Buy/Equip Skins
+        for(let i=0; i<SKINS.length; i++) {
+            let bx = 100 + i * 130;
+            let by = 200;
+            if (x>bx && x<bx+100 && y>by && y<by+100) {
+                if (saveData.skins[i]) {
+                    saveData.currentSkin = i;
+                    saveGame();
+                } else if (saveData.coins >= SKIN_PRICES[i]) {
+                    saveData.coins -= SKIN_PRICES[i];
+                    saveData.skins[i] = true;
+                    saveData.currentSkin = i;
+                    saveGame();
+                    playTone(600, 'sine', 0.1, 0.5);
+                }
+            }
+        }
+        // Back Button
+        if (x>300 && x<500 && y>380 && y<430) currentState = STATE.MENU;
+    } else if (currentState === STATE.WIN) {
+        currentState = STATE.MENU;
+    } else if (currentState === STATE.PLAYING) {
+        if (p.grounded) {
+            p.dy = JUMP_FORCE;
+            p.grounded = false;
+        }
+    }
+});
+
+// Start loop
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
